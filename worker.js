@@ -42,7 +42,30 @@ export default {
         );
       }
     }
-
+if (url.pathname === "/debug") {
+      if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const res = await fetch(`https://t.me/s/${encodeURIComponent(CONFIG.SOURCE_CHANNEL)}`, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        },
+      });
+      const html = await res.text();
+      const info = {
+        requestedChannel: CONFIG.SOURCE_CHANNEL,
+        finalUrl: res.url,
+        status: res.status,
+        htmlLength: html.length,
+        hasMessageWrap: html.includes("tgme_widget_message_wrap"),
+        hasMessageText: html.includes("tgme_widget_message_text"),
+        hasDataPost: html.includes("data-post="),
+        title: (html.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || null,
+      };
+      return new Response(JSON.stringify(info, null, 2), {
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    }
     return new Response("Bot Worker is active.", {
       headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
