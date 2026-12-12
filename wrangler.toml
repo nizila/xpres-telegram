@@ -7,4 +7,4 @@ crons = ["*/5 * * * *"]
 
 [[kv_namespaces]]
 binding = "BOT_STATE"
-id = "YOUR_KV_NAMESPACE_ID"
+id = "f64995adbdc44315a343608b4195bd36"
