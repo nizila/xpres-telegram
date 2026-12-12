@@ -19,7 +19,50 @@ const VALID_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+if (url.pathname === "/check") {
+      if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      if (!env.BOT_TOKEN) {
+        return jsonResponse({ ok: false, error: "BOT_TOKEN تعریف نشده است." }, 500);
+      }
 
+      const report = { target_in_code: CONFIG.TARGET_CHANNEL };
+      try {
+        const me = await telegramApi(env.BOT_TOKEN, "getMe", {});
+        report.bot = {
+          id: me.result.id,
+          name: me.result.first_name,
+          username: `@${me.result.username}`,
+        };
+
+        const chat = await telegramApi(env.BOT_TOKEN, "getChat", {
+          chat_id: CONFIG.TARGET_CHANNEL,
+        });
+        report.target_chat = {
+          id: chat.result.id,
+          type: chat.result.type,
+          title: chat.result.title,
+          username: chat.result.username ? `@${chat.result.username}` : null,
+        };
+
+        try {
+          const member = await telegramApi(env.BOT_TOKEN, "getChatMember", {
+            chat_id: CONFIG.TARGET_CHANNEL,
+            user_id: me.result.id,
+          });
+          report.bot_status_in_channel = {
+            status: member.result.status,
+            can_post_messages: member.result.can_post_messages ?? null,
+          };
+        } catch (mErr) {
+          report.bot_status_in_channel = { error: mErr.message };
+        }
+      } catch (err) {
+        report.error = err.message;
+      }
+      return jsonResponse(report);
+    }
     // ۱. فعال‌سازی یک‌باره Webhook از طریق مرورگر
     if (url.pathname === "/set-webhook") {
       if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
