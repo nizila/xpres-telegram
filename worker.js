@@ -1,428 +1,347 @@
 const CONFIG = {
-  SOURCE_CHANNEL: "xpressvpe", // نام کانال مبدا (بدون @)
-  TARGET_CHANNEL: "@expressvpnlink", // نام کانال مقصد (با @)
+  TARGET_CHANNEL: "@expressvpnlink", // کانال مقصد (با @)
 
   // لینک مستقیم عکس بنر شما در گیت‌هاب
   CUSTOM_PHOTO_URL: "https://raw.githubusercontent.com/nizila/xpres-telegram/main/banner.jpg",
 
+  // حالت انتخاب عکس:
   // "ALWAYS_CUSTOM"    => همیشه عکس اختصاصی خودتان را می‌گذارد
-  // "SOURCE_OR_CUSTOM" => اگر پست مبدا عکس داشت همان را می‌گذارد، وگرنه عکس خودتان
-  // "SOURCE_ONLY"      => فقط عکس مبدا، در غیر این صورت متن خالی
+  // "SOURCE_OR_CUSTOM" => اگر پست فورواردی عکس داشت همان را می‌گذارد، وگرنه بنر خودتان
+  // "SOURCE_ONLY"      => فقط اگر پست فورواردی عکس داشت می‌گذارد
   PHOTO_MODE: "ALWAYS_CUSTOM",
 
-  FOOTER_TEXT: "\n\n🆔 @expressvpnlink",
-  REMOVE_OLD_MENTIONS: true,
-  MAX_POSTS_PER_RUN: 5,
-  BRIDGE_BASE_URL: "https://tg.i-c-a.su",
+  FOOTER_TEXT: "\n\n🆔 @expressvpnlink", // متن و آیدی پایین هر پست
+  REMOVE_OLD_MENTIONS: true, // حذف آیدی و لینک کانال‌های دیگر
 };
 
-export default {
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(runSync(env));
-  },
+const VALID_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
+export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/debug") {
+    // ۱. فعال‌سازی یک‌باره Webhook از طریق مرورگر
+    if (url.pathname === "/set-webhook") {
       if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
         return new Response("Unauthorized", { status: 401 });
       }
-      const diag = await runDiagnostics();
-      return new Response(JSON.stringify(diag, null, 2), {
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      });
-    }
+      if (!env.BOT_TOKEN) {
+        return jsonResponse({ ok: false, error: "BOT_TOKEN در کلودفلر تعریف نشده است." }, 500);
+      }
 
-    if (url.pathname === "/run") {
-      if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
-        return new Response("Unauthorized", { status: 401 });
+      const webhookUrl = `${url.origin}/webhook`;
+      const payload = {
+        url: webhookUrl,
+        allowed_updates: ["message"],
+        drop_pending_updates: true,
+      };
+      if (env.TEST_KEY && VALID_SECRET_RE.test(env.TEST_KEY)) {
+        payload.secret_token = env.TEST_KEY;
       }
+
       try {
-        const result = await runSync(env);
-        return new Response(JSON.stringify(result, null, 2), {
-          headers: { "Content-Type": "application/json; charset=utf-8" },
-        });
+        const res = await telegramApi(env.BOT_TOKEN, "setWebhook", payload);
+        return jsonResponse({ ok: true, webhookUrl, telegram: res });
       } catch (err) {
-        return new Response(
-          JSON.stringify({ ok: false, error: err.message }, null, 2),
-          { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } }
-        );
+        return jsonResponse({ ok: false, error: err.message }, 500);
       }
     }
 
-    return new Response("Bot Worker is active.", {
+    // ۲. دریافت پیام‌های فورواردی از تلگرام
+    if (url.pathname === "/webhook" && request.method === "POST") {
+      if (env.TEST_KEY && VALID_SECRET_RE.test(env.TEST_KEY)) {
+        const headerToken = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+        if (headerToken !== env.TEST_KEY) {
+          return new Response("Forbidden", { status: 403 });
+        }
+      }
+
+      try {
+        const update = await request.json();
+        await handleUpdate(update, env);
+      } catch (err) {
+        console.error("Webhook error:", err);
+      }
+      // همیشه 200 برمی‌گردانیم تا تلگرام پیام را دوباره تکرار نکند
+      return new Response("OK", { status: 200 });
+    }
+
+    return new Response("ExpressVPN Publisher Bot is active.", {
       headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
   },
 };
 
-async function runDiagnostics() {
-  const ch = encodeURIComponent(CONFIG.SOURCE_CHANNEL);
-  const endpoints = [
-    { name: "bridge_json", url: `${CONFIG.BRIDGE_BASE_URL}/json/${ch}?limit=5` },
-    { name: "bridge_rss", url: `${CONFIG.BRIDGE_BASE_URL}/rss/${ch}?limit=5` },
-  ];
-  const results = {};
+async function handleUpdate(update, env) {
+  const msg = update?.message;
+  if (!msg || !msg.from || msg.chat?.type !== "private") return;
+  if (!env.BOT_TOKEN) return;
 
-  for (const ep of endpoints) {
-    try {
-      const res = await fetch(ep.url, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-          Accept: "application/json, application/xml, text/xml, */*",
-        },
-      });
-      const body = await res.text();
-      results[ep.name] = {
-        status: res.status,
-        length: body.length,
-        preview: body.slice(0, 220),
-      };
-    } catch (err) {
-      results[ep.name] = { error: err.message };
-    }
-  }
-  return results;
-}
+  const chatId = msg.chat.id;
+  const userId = String(msg.from.id);
+  const adminIds = (env.ADMIN_ID || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
 
-async function runSync(env) {
-  if (!env.BOT_TOKEN) {
-    throw new Error("متغیر BOT_TOKEN در تنظیمات Cloudflare Secrets تعریف نشده است.");
-  }
-  if (!env.BOT_STATE) {
-    throw new Error("فضای ذخیره‌سازی KV با نام BOT_STATE متصل نشده است.");
-  }
-
-  const { source, posts, errors } = await fetchChannelPosts(CONFIG.SOURCE_CHANNEL);
-  if (posts.length === 0) {
-    return {
-      ok: false,
-      message: "هیچ پستی از هیچ منبعی دریافت نشد.",
-      errors,
-      sent: 0,
-    };
-  }
-
-  const kvKey = `last_id:${CONFIG.SOURCE_CHANNEL.toLowerCase()}`;
-  const storedLastId = await env.BOT_STATE.get(kvKey);
-  const lastId = storedLastId ? parseInt(storedLastId, 10) : null;
-
-  let postsToSend = [];
-  if (lastId === null || !Number.isFinite(lastId)) {
-    postsToSend = [posts[posts.length - 1]];
-  } else {
-    postsToSend = posts
-      .filter((p) => p.id > lastId)
-      .slice(0, CONFIG.MAX_POSTS_PER_RUN);
-  }
-
-  let sentCount = 0;
-  let latestSentId = lastId;
-
-  for (const post of postsToSend) {
-    await sendPostToTarget(env.BOT_TOKEN, post);
-    latestSentId = post.id;
-    sentCount++;
-
-    await env.BOT_STATE.put(kvKey, String(latestSentId));
-
-    if (sentCount < postsToSend.length) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-    }
-  }
-
-  return {
-    ok: true,
-    source,
-    checked: posts.length,
-    sent: sentCount,
-    lastId: latestSentId,
-  };
-}
-
-async function fetchChannelPosts(channelUsername) {
-  const errors = [];
-
-  // منبع ۱: سرویس JSON بر پایه MadelineProto (بدون نیاز به باز بودن t.me/s)
-  try {
-    const jsonPosts = await fetchFromBridgeJson(channelUsername);
-    if (jsonPosts.length > 0) {
-      return { source: "tg.i-c-a.su/json", posts: jsonPosts, errors };
-    }
-    errors.push("bridge_json: 0 posts returned");
-  } catch (err) {
-    errors.push(`bridge_json: ${err.message}`);
-  }
-
-  // منبع ۲: خروجی RSS همان سرویس به عنوان پشتیبان
-  try {
-    const rssPosts = await fetchFromBridgeRss(channelUsername);
-    if (rssPosts.length > 0) {
-      return { source: "tg.i-c-a.su/rss", posts: rssPosts, errors };
-    }
-    errors.push("bridge_rss: 0 posts returned");
-  } catch (err) {
-    errors.push(`bridge_rss: ${err.message}`);
-  }
-
-  // منبع ۳: پیش‌نمایش عمومی تلگرام (در صورت تغییر کانال مبدا در آینده)
-  try {
-    const webPosts = await fetchFromTelegramWeb(channelUsername);
-    if (webPosts.length > 0) {
-      return { source: "t.me/s", posts: webPosts, errors };
-    }
-    errors.push("t.me/s: 0 posts returned");
-  } catch (err) {
-    errors.push(`t.me/s: ${err.message}`);
-  }
-
-  return { source: "none", posts: [], errors };
-}
-
-async function fetchFromBridgeJson(channelUsername) {
-  const ch = encodeURIComponent(channelUsername);
-  const url = `${CONFIG.BRIDGE_BASE_URL}/json/${ch}?limit=15`;
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      Accept: "application/json",
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-
-  const data = await res.json();
-  if (data.errors && !data.messages) {
-    throw new Error(JSON.stringify(data.errors));
-  }
-
-  const rawMessages = Array.isArray(data.messages)
-    ? data.messages
-    : data.messages && typeof data.messages === "object"
-      ? Object.values(data.messages)
-      : [];
-
-  const postsMap = new Map();
-
-  for (const msg of rawMessages) {
-    if (!msg || typeof msg !== "object") continue;
-    if (msg._ === "messageService" || msg.action) continue;
-
-    const id = parseInt(msg.id, 10);
-    if (!Number.isFinite(id)) continue;
-
-    const plainMessage = typeof msg.message === "string" ? msg.message : "";
-    const rawHtmlText = entitiesToHtml(plainMessage, msg.entities);
-
-    const hasPhoto = Boolean(
-      msg.media &&
-        (msg.media._ === "messageMediaPhoto" || msg.media.photo)
+  // تا زمانی که ADMIN_ID ثبت نشده، برای امنیت هیچ پستی منتشر نمی‌شود و آیدی عددی شما را نمایش می‌دهد
+  if (adminIds.length === 0) {
+    await replySafe(
+      env.BOT_TOKEN,
+      chatId,
+      `🔒 ربات هنوز روی اکانت شما قفل نشده است.\n\nآیدی عددی شما: <code>${userId}</code>\n\nاین عدد را در پنل کلودفلر در بخش <b>Variables and Secrets</b> با نام <code>ADMIN_ID</code> (از نوع Secret) ذخیره کنید، سپس پست‌ها را فوروارد کنید.`
     );
-    const photoUrl = hasPhoto
-      ? `${CONFIG.BRIDGE_BASE_URL}/media/${ch}/${id}`
+    return;
+  }
+
+  // نادیده گرفتن پیام افراد غیرمجاز
+  if (!adminIds.includes(userId)) {
+    return;
+  }
+
+  // دستور راهنما و نمایش وضعیت
+  if (msg.text && /^\/(start|help|id)\b/i.test(msg.text.trim())) {
+    await replySafe(
+      env.BOT_TOKEN,
+      chatId,
+      `✅ ربات فعال و آماده است.\nآیدی شما: <code>${userId}</code>\nکانال مقصد: ${escapeHtml(CONFIG.TARGET_CHANNEL)}\n\nهر پستی از @xpressvpe یا هر جای دیگر برای من فوروارد کنید تا تگ‌های قبلی پاک شود و با بنر و آیدی کانال خودتان منتشر شود.`
+    );
+    return;
+  }
+
+  const rawText = msg.text ?? msg.caption ?? "";
+  const entities = msg.entities ?? msg.caption_entities ?? [];
+
+  // جلوگیری از انتشار چندباره بنر خالی هنگام فوروارد کردن آلبوم چندعکسی
+  if (msg.media_group_id && !rawText.trim() && CONFIG.PHOTO_MODE === "ALWAYS_CUSTOM") {
+    return;
+  }
+
+  try {
+    const { data, warning } = await publishMessage(env.BOT_TOKEN, msg, rawText, entities);
+    const channelSlug = CONFIG.TARGET_CHANNEL.replace(/^@/, "");
+    const messageId = data?.result?.message_id;
+    const postLink = messageId ? `\n🔗 https://t.me/${channelSlug}/${messageId}` : "";
+    const warnLine = warning ? `\n\n⚠️ ${escapeHtml(warning)}` : "";
+
+    await replySafe(
+      env.BOT_TOKEN,
+      chatId,
+      `✅ با موفقیت در کانال منتشر شد.${postLink}${warnLine}`
+    );
+  } catch (err) {
+    await replySafe(
+      env.BOT_TOKEN,
+      chatId,
+      `❌ خطا در انتشار پست:\n<code>${escapeHtml(err.message || "خطای نامشخص")}</code>`
+    );
+  }
+}
+
+async function publishMessage(botToken, msg, rawText, entities) {
+  // اگر پست شامل فایل (مثلاً فایل کانفیگ یا اپلیکیشن) باشد، خود فایل با کپشن تمیزشده ارسال می‌شود
+  if (msg.document?.file_id) {
+    const caption = buildFinalMessage(rawText, entities, 1024);
+    const data = await telegramApi(botToken, "sendDocument", {
+      chat_id: CONFIG.TARGET_CHANNEL,
+      document: msg.document.file_id,
+      caption,
+      parse_mode: "HTML",
+    });
+    return { data, warning: null };
+  }
+
+  // اگر پست ویدیو باشد، ویدیو با کپشن تمیزشده ارسال می‌شود
+  if (msg.video?.file_id) {
+    const caption = buildFinalMessage(rawText, entities, 1024);
+    const data = await telegramApi(botToken, "sendVideo", {
+      chat_id: CONFIG.TARGET_CHANNEL,
+      video: msg.video.file_id,
+      caption,
+      parse_mode: "HTML",
+    });
+    return { data, warning: null };
+  }
+
+  // انتخاب عکس برای پست‌های متنی یا عکسی
+  const photoToSend = resolvePhoto(msg);
+  if (!rawText.trim() && !photoToSend) {
+    throw new Error("این پیام متن یا رسانه قابل انتشاری ندارد.");
+  }
+
+  if (photoToSend) {
+    const caption = buildFinalMessage(rawText, entities, 1024);
+    try {
+      const data = await telegramApi(botToken, "sendPhoto", {
+        chat_id: CONFIG.TARGET_CHANNEL,
+        photo: photoToSend,
+        caption,
+        parse_mode: "HTML",
+      });
+      return { data, warning: null };
+    } catch (err) {
+      const errMsg = err.message || "";
+      if (/unauthorized|chat not found|not enough rights|kicked|forbidden/i.test(errMsg)) {
+        throw err;
+      }
+      // اگر لینک عکس بنر در دسترس نبود، پست به صورت متنی منتشر شود و به شما هشدار دهد
+      if (!rawText.trim()) throw err;
+      const text = buildFinalMessage(rawText, entities, 4096);
+      const data = await telegramApi(botToken, "sendMessage", {
+        chat_id: CONFIG.TARGET_CHANNEL,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      });
+      return {
+        data,
+        warning: `عکس بنر بارگذاری نشد (${errMsg}) و پست بدون عکس ارسال شد.`,
+      };
+    }
+  }
+
+  const text = buildFinalMessage(rawText, entities, 4096);
+  const data = await telegramApi(botToken, "sendMessage", {
+    chat_id: CONFIG.TARGET_CHANNEL,
+    text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  });
+  return { data, warning: null };
+}
+
+function resolvePhoto(msg) {
+  const sourcePhotoId =
+    Array.isArray(msg.photo) && msg.photo.length > 0
+      ? msg.photo[msg.photo.length - 1].file_id
       : null;
 
-    if (!plainMessage.trim() && !photoUrl) continue;
-
-    postsMap.set(id, { id, rawHtmlText, photoUrl });
-  }
-
-  return Array.from(postsMap.values()).sort((a, b) => a.id - b.id);
-}
-
-async function fetchFromBridgeRss(channelUsername) {
-  const ch = encodeURIComponent(channelUsername);
-  const url = `${CONFIG.BRIDGE_BASE_URL}/rss/${ch}?limit=15`;
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      Accept: "application/rss+xml, application/xml, text/xml",
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-
-  const xml = await res.text();
-  const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
-  const postsMap = new Map();
-
-  for (const item of itemMatches) {
-    const link = extractXmlTag(item, "link");
-    const guid = extractXmlTag(item, "guid");
-    const idMatch = (link || guid).match(/(?:\/|[?&]id=)(\d+)(?:[/?#&]|$)/);
-    if (!idMatch) continue;
-
-    const id = parseInt(idMatch[1], 10);
-    if (!Number.isFinite(id)) continue;
-
-    const descHtml = extractXmlTag(item, "description");
-    let photoUrl = null;
-    const imgMatch = descHtml.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
-    if (imgMatch) {
-      photoUrl = imgMatch[1];
-    } else {
-      const encMatch = item.match(/<enclosure[^>]+url=["'](https?:\/\/[^"']+)["'][^>]*type=["']image\//i);
-      if (encMatch) photoUrl = encMatch[1];
-    }
-
-    if (!descHtml.trim() && !photoUrl) continue;
-    postsMap.set(id, { id, rawHtmlText: descHtml, photoUrl });
-  }
-
-  return Array.from(postsMap.values()).sort((a, b) => a.id - b.id);
-}
-
-async function fetchFromTelegramWeb(channelUsername) {
-  const url = `https://t.me/s/${encodeURIComponent(channelUsername)}`;
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      "Accept-Language": "en-US,en;q=0.9",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-
-  const html = await response.text();
-  const chunks = html.split(/<div[^>]*class="[^"]*\btgme_widget_message_wrap\b[^"]*"[^>]*>/i);
-  const postsMap = new Map();
-
-  for (let i = 1; i < chunks.length; i++) {
-    const block = chunks[i];
-    if (/class="[^"]*\bservice_message\b/i.test(block)) continue;
-
-    const postMatch = block.match(/data-post="[^/"]+\/(\d+)"/i);
-    if (!postMatch) continue;
-    const id = parseInt(postMatch[1], 10);
-    if (!Number.isFinite(id)) continue;
-
-    const textMatch = block.match(
-      /<div[^>]*class="[^"]*\bjs-message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i
-    );
-    const rawHtmlText = textMatch ? textMatch[1] : "";
-
-    let photoUrl = null;
-    const photoTagMatch = block.match(
-      /<a[^>]*class="[^"]*tgme_widget_message_photo_wrap[^"]*"[^>]*>/i
-    );
-    if (photoTagMatch) {
-      const urlMatch = photoTagMatch[0].match(
-        /background-image:\s*url\(['"]?(https?:\/\/[^'")]+)['"]?\)/i
-      );
-      if (urlMatch) photoUrl = urlMatch[1];
-    }
-
-    if (!rawHtmlText.trim() && !photoUrl) continue;
-    postsMap.set(id, { id, rawHtmlText, photoUrl });
-  }
-
-  return Array.from(postsMap.values()).sort((a, b) => a.id - b.id);
-}
-
-function entitiesToHtml(text, entities) {
-  if (!text) return "";
-  if (!Array.isArray(entities) || entities.length === 0) {
-    return escapeHtml(text);
-  }
-
-  const codeEntities = entities
-    .filter(
-      (e) =>
-        e &&
-        (e._ === "messageEntityCode" || e._ === "messageEntityPre") &&
-        Number.isInteger(e.offset) &&
-        Number.isInteger(e.length) &&
-        e.offset >= 0 &&
-        e.length > 0 &&
-        e.offset + e.length <= text.length
-    )
-    .sort((a, b) => a.offset - b.offset);
-
-  if (codeEntities.length === 0) {
-    return escapeHtml(text);
-  }
-
-  let result = "";
-  let cursor = 0;
-
-  for (const ent of codeEntities) {
-    if (ent.offset < cursor) continue;
-    if (ent.offset > cursor) {
-      result += escapeHtml(text.slice(cursor, ent.offset));
-    }
-    const codeSlice = text.slice(ent.offset, ent.offset + ent.length);
-    result += `<code>${escapeHtml(codeSlice)}</code>`;
-    cursor = ent.offset + ent.length;
-  }
-
-  if (cursor < text.length) {
-    result += escapeHtml(text.slice(cursor));
-  }
-
-  return result;
-}
-
-function extractXmlTag(block, tagName) {
-  const re = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
-  const match = block.match(re);
-  if (!match) return "";
-  const val = match[1].trim();
-  const cdataMatch = val.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
-  if (cdataMatch) return cdataMatch[1];
-  return decodeHtmlEntities(val);
-}
-
-function resolvePhotoUrl(post) {
   const hasCustom =
     CONFIG.CUSTOM_PHOTO_URL &&
     CONFIG.CUSTOM_PHOTO_URL.startsWith("http") &&
     !CONFIG.CUSTOM_PHOTO_URL.includes("USERNAME/REPO");
 
   if (CONFIG.PHOTO_MODE === "ALWAYS_CUSTOM") {
-    return hasCustom ? CONFIG.CUSTOM_PHOTO_URL : post.photoUrl;
+    return hasCustom ? CONFIG.CUSTOM_PHOTO_URL : sourcePhotoId;
   }
   if (CONFIG.PHOTO_MODE === "SOURCE_OR_CUSTOM") {
-    return post.photoUrl || (hasCustom ? CONFIG.CUSTOM_PHOTO_URL : null);
+    return sourcePhotoId || (hasCustom ? CONFIG.CUSTOM_PHOTO_URL : null);
   }
-  return post.photoUrl || null;
+  return sourcePhotoId;
 }
 
-async function sendPostToTarget(botToken, post) {
-  const photoUrl = resolvePhotoUrl(post);
+function buildFinalMessage(rawText, entities, maxLen) {
+  const footerPlain = CONFIG.FOOTER_TEXT || "";
+  const footerHtml = escapeHtml(footerPlain);
+  const maxBodyLen = Math.max(50, maxLen - footerPlain.length - 2);
 
-  if (photoUrl) {
-    const caption = buildFinalMessage(post.rawHtmlText, 1024);
-    try {
-      await telegramApi(botToken, "sendPhoto", {
-        chat_id: CONFIG.TARGET_CHANNEL,
-        photo: photoUrl,
-        caption,
-        parse_mode: "HTML",
-      });
-      return;
-    } catch (err) {
-      const msg = err.message || "";
-      if (/unauthorized|chat not found|not enough rights|kicked|forbidden/i.test(msg)) {
-        throw err;
+  const { html, plain } = formatBody(rawText, entities);
+
+  let bodyHtml = html;
+  if (plain.length > maxBodyLen) {
+    const sliced = plain
+      .slice(0, maxBodyLen - 3)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd();
+    bodyHtml = `${escapeHtml(sliced)}...`;
+  }
+
+  if (!bodyHtml.trim()) {
+    return footerHtml.trim();
+  }
+  return `${bodyHtml}${footerHtml}`;
+}
+
+function formatBody(rawText, entities) {
+  if (!rawText) return { html: "", plain: "" };
+
+  const codeBlocks = [];
+  let textWithPlaceholders = rawText;
+
+  // محافظت از تگ‌های code و pre (برای کپی سریع اکانت‌ها و کدها بدون دستکاری)
+  if (Array.isArray(entities) && entities.length > 0) {
+    const codeEntities = entities
+      .filter(
+        (e) =>
+          e &&
+          (e.type === "code" || e.type === "pre") &&
+          Number.isInteger(e.offset) &&
+          Number.isInteger(e.length) &&
+          e.offset >= 0 &&
+          e.length > 0 &&
+          e.offset + e.length <= rawText.length
+      )
+      .sort((a, b) => a.offset - b.offset);
+
+    if (codeEntities.length > 0) {
+      let built = "";
+      let cursor = 0;
+      for (const ent of codeEntities) {
+        if (ent.offset < cursor) continue;
+        if (ent.offset > cursor) {
+          built += rawText.slice(cursor, ent.offset);
+        }
+        const idx =
+          codeBlocks.push({
+            tag: ent.type === "pre" ? "pre" : "code",
+            content: rawText.slice(ent.offset, ent.offset + ent.length),
+          }) - 1;
+        built += `\u0000CB_${idx}\u0000`;
+        cursor = ent.offset + ent.length;
       }
+      if (cursor < rawText.length) {
+        built += rawText.slice(cursor);
+      }
+      textWithPlaceholders = built;
     }
   }
 
-  const text = buildFinalMessage(post.rawHtmlText, 4096);
-  await telegramApi(botToken, "sendMessage", {
-    chat_id: CONFIG.TARGET_CHANNEL,
-    text,
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
+  let cleaned = textWithPlaceholders;
+
+  // حذف لینک‌ها و آیدی‌های کانال‌های دیگر (بدون آسیب به ایمیل‌ها و پسوردها)
+  if (CONFIG.REMOVE_OLD_MENTIONS) {
+    cleaned = cleaned.replace(
+      /(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/[a-zA-Z0-9_/+?=-]+/gi,
+      ""
+    );
+    cleaned = cleaned.replace(
+      /(?<![a-zA-Z0-9._%+-])@[a-zA-Z][a-zA-Z0-9_]{3,31}(?!\.[a-zA-Z]{2,})/g,
+      ""
+    );
+  }
+
+  cleaned = cleaned
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const plain = cleaned.replace(/\u0000CB_(\d+)\u0000/g, (_, idx) => {
+    return codeBlocks[Number(idx)]?.content ?? "";
   });
+
+  const html = escapeHtml(cleaned).replace(/\u0000CB_(\d+)\u0000/g, (_, idx) => {
+    const block = codeBlocks[Number(idx)];
+    if (!block) return "";
+    const safeContent = escapeHtml(block.content);
+    return block.tag === "pre"
+      ? `<pre>${safeContent}</pre>`
+      : `<code>${safeContent}</code>`;
+  });
+
+  return { html, plain };
+}
+
+async function replySafe(botToken, chatId, htmlText) {
+  try {
+    await telegramApi(botToken, "sendMessage", {
+      chat_id: chatId,
+      text: htmlText,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    });
+  } catch (err) {
+    console.error("Reply error:", err);
+  }
 }
 
 async function telegramApi(botToken, method, payload) {
@@ -438,107 +357,16 @@ async function telegramApi(botToken, method, payload) {
   return data;
 }
 
-function buildFinalMessage(rawHtml, maxLen) {
-  const footerPlain = CONFIG.FOOTER_TEXT || "";
-  const footerHtml = escapeHtml(footerPlain);
-  const maxBodyLen = Math.max(50, maxLen - footerPlain.length - 5);
-
-  let bodyHtml = formatBodyHtml(rawHtml);
-  const plainBody = bodyHtml.replace(/<\/?code>/g, "");
-
-  if (plainBody.length > maxBodyLen) {
-    const sliced = plainBody
-      .slice(0, maxBodyLen - 3)
-      .replace(/&[a-zA-Z0-9#]*$/, "");
-    bodyHtml = `${sliced}...`;
-  }
-
-  if (!bodyHtml.trim()) {
-    return footerHtml.trim();
-  }
-  return `${bodyHtml}${footerHtml}`;
-}
-
-function formatBodyHtml(rawHtml) {
-  if (!rawHtml) return "";
-
-  let text = rawHtml
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div)>/gi, "\n");
-
-  const codeBlocks = [];
-  text = text.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => {
-    const cleanInner = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ""));
-    const index = codeBlocks.push(cleanInner) - 1;
-    return `__CODE_BLOCK_${index}__`;
-  });
-
-  text = text.replace(/<[^>]+>/g, "");
-  text = decodeHtmlEntities(text);
-
-  if (CONFIG.REMOVE_OLD_MENTIONS) {
-    text = text.replace(
-      /(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/[a-zA-Z0-9_/+?=-]+/gi,
-      ""
-    );
-    // حذف آیدی کانال‌ها بدون آسیب به ایمیل‌ها یا پسوردهای بعد از دونقطه
-    text = text.replace(
-      /(?<![a-zA-Z0-9._%+-:])(?<!:\s)@[a-zA-Z0-9_]{4,}(?!\.[a-zA-Z]{2,})/g,
-      ""
-    );
-  } else {
-    const srcEscaped = CONFIG.SOURCE_CHANNEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    text = text.replace(new RegExp(`@${srcEscaped}`, "gi"), CONFIG.TARGET_CHANNEL);
-    text = text.replace(
-      new RegExp(`(?:https?:\\/\\/)?(?:t\\.me|telegram\\.me)\\/${srcEscaped}`, "gi"),
-      CONFIG.TARGET_CHANNEL
-    );
-  }
-
-  text = text
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
-  let safeHtml = escapeHtml(text);
-
-  safeHtml = safeHtml.replace(/__CODE_BLOCK_(\d+)__/g, (_, idx) => {
-    const content = codeBlocks[Number(idx)] ?? "";
-    return `<code>${escapeHtml(content)}</code>`;
-  });
-
-  return safeHtml;
-}
-
 function escapeHtml(str) {
-  return str
+  return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
 
-function decodeHtmlEntities(str) {
-  const named = {
-    "&amp;": "&",
-    "&lt;": "<",
-    "&gt;": ">",
-    "&quot;": '"',
-    "&#39;": "'",
-    "&apos;": "'",
-    "&nbsp;": " ",
-  };
-  return str
-    .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (m) => named[m.toLowerCase()] || m)
-    .replace(/&#(\d+);/g, (m, dec) => {
-      const code = parseInt(dec, 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : m;
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
-      const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : m;
-    });
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj, null, 2), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
 }
