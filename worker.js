@@ -1,5 +1,5 @@
 const CONFIG = {
-  TARGET_CHANNEL: "@expressvpnlink", // کانال مقصد (با @)
+  TARGET_CHANNEL: "expressvpnlinks", // کانال مقصد (با @)
 
   // لینک مستقیم عکس بنر شما در گیت‌هاب
   CUSTOM_PHOTO_URL: "https://raw.githubusercontent.com/nizila/xpres-telegram/main/banner.jpg",
@@ -10,7 +10,7 @@ const CONFIG = {
   // "SOURCE_ONLY"      => فقط اگر پست فورواردی عکس داشت می‌گذارد
   PHOTO_MODE: "ALWAYS_CUSTOM",
 
-  FOOTER_TEXT: "\n\n🆔 @expressvpnlink", // متن و آیدی پایین هر پست
+  FOOTER_TEXT: "\n\n🆔 expressvpnlinks", // متن و آیدی پایین هر پست
   REMOVE_OLD_MENTIONS: true, // حذف آیدی و لینک کانال‌های دیگر
 };
 
