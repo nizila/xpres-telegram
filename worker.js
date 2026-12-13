@@ -348,7 +348,7 @@ function formatBody(rawText, entities) {
       ""
     );
     cleaned = cleaned.replace(
-      /(?<![a-zA-Z0-9._%+-])@[a-zA-Z][a-zA-Z0-9_]{3,31}(?!\.[a-zA-Z]{2,})/g,
+      /(?<![a-zA-Z0-9._%+-:@])(?<!:\s)@[a-zA-Z][a-zA-Z0-9_]{3,31}(?!\.[a-zA-Z]{2,})/g,
       ""
     );
   }
