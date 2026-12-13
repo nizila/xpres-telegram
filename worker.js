@@ -1,5 +1,5 @@
 const CONFIG = {
-  TARGET_CHANNEL: "expressvpnlinks", // کانال مقصد (با @)
+  TARGET_CHANNEL: "@expressvpnlinks", // کانال مقصد (با @)
 
   // لینک مستقیم عکس بنر شما در گیت‌هاب
   CUSTOM_PHOTO_URL: "https://raw.githubusercontent.com/nizila/xpres-telegram/main/banner.jpg",
