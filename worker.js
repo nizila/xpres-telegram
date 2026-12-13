@@ -1,17 +1,21 @@
 const CONFIG = {
   TARGET_CHANNEL: "@expressvpnlinks", // کانال مقصد (با @)
 
-  // لینک مستقیم عکس بنر شما در گیت‌هاب
-  CUSTOM_PHOTO_URL: "https://raw.githubusercontent.com/nizila/xpres-telegram/main/banner.jpg",
+  // لیست عکس‌های ExpressVPN (می‌توانید لینک مستقیم یا file_id تلگرام بگذارید)
+  // اگر بیش از یک عکس بگذارید، برای هر پست به‌صورت تصادفی یکی انتخاب می‌شود
+  CUSTOM_PHOTOS: [
+    "https://raw.githubusercontent.com/nizila/xpres-telegram/main/banner.jpg",
+  ],
 
   // حالت انتخاب عکس:
-  // "ALWAYS_CUSTOM"    => همیشه عکس اختصاصی خودتان را می‌گذارد
-  // "SOURCE_OR_CUSTOM" => اگر پست فورواردی عکس داشت همان را می‌گذارد، وگرنه بنر خودتان
-  // "SOURCE_ONLY"      => فقط اگر پست فورواردی عکس داشت می‌گذارد
+  // "ALWAYS_CUSTOM"    => همیشه عکس اختصاصی ExpressVPN شما را می‌گذارد
+  // "SOURCE_OR_CUSTOM" => اگر پست فورواردی عکس داشت همان را می‌گذارد، وگرنه عکس شما
+  // "SOURCE_ONLY"      => فقط عکس خود پست فورواردی
   PHOTO_MODE: "ALWAYS_CUSTOM",
 
   FOOTER_TEXT: "\n\n🆔 @expressvpnlinks", // متن و آیدی پایین هر پست
   REMOVE_OLD_MENTIONS: true, // حذف آیدی و لینک کانال‌های دیگر
+  REMOVE_HASHTAGS: true, // حذف هشتگ‌های کانال مبدا (مثل #𝗘𝗫𝗣𝗥𝗘𝗦𝗦𝗩𝗣𝗡)
 };
 
 const VALID_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
@@ -19,7 +23,8 @@ const VALID_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-if (url.pathname === "/check") {
+
+    if (url.pathname === "/check") {
       if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
         return new Response("Unauthorized", { status: 401 });
       }
@@ -63,7 +68,7 @@ if (url.pathname === "/check") {
       }
       return jsonResponse(report);
     }
-    // ۱. فعال‌سازی یک‌باره Webhook از طریق مرورگر
+
     if (url.pathname === "/set-webhook") {
       if (env.TEST_KEY && url.searchParams.get("key") !== env.TEST_KEY) {
         return new Response("Unauthorized", { status: 401 });
@@ -90,7 +95,6 @@ if (url.pathname === "/check") {
       }
     }
 
-    // ۲. دریافت پیام‌های فورواردی از تلگرام
     if (url.pathname === "/webhook" && request.method === "POST") {
       if (env.TEST_KEY && VALID_SECRET_RE.test(env.TEST_KEY)) {
         const headerToken = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
@@ -105,7 +109,6 @@ if (url.pathname === "/check") {
       } catch (err) {
         console.error("Webhook error:", err);
       }
-      // همیشه 200 برمی‌گردانیم تا تلگرام پیام را دوباره تکرار نکند
       return new Response("OK", { status: 200 });
     }
 
@@ -127,27 +130,40 @@ async function handleUpdate(update, env) {
     .map((id) => id.trim())
     .filter(Boolean);
 
-  // تا زمانی که ADMIN_ID ثبت نشده، برای امنیت هیچ پستی منتشر نمی‌شود و آیدی عددی شما را نمایش می‌دهد
   if (adminIds.length === 0) {
     await replySafe(
       env.BOT_TOKEN,
       chatId,
-      `🔒 ربات هنوز روی اکانت شما قفل نشده است.\n\nآیدی عددی شما: <code>${userId}</code>\n\nاین عدد را در پنل کلودفلر در بخش <b>Variables and Secrets</b> با نام <code>ADMIN_ID</code> (از نوع Secret) ذخیره کنید، سپس پست‌ها را فوروارد کنید.`
+      `🔒 ربات هنوز روی اکانت شما قفل نشده است.\n\nآیدی عددی شما: <code>${userId}</code>\n\nاین عدد را در پنل کلودفلر در بخش <b>Variables and Secrets</b> با نام <code>ADMIN_ID</code> ذخیره کنید.`
     );
     return;
   }
 
-  // نادیده گرفتن پیام افراد غیرمجاز
   if (!adminIds.includes(userId)) {
     return;
   }
 
-  // دستور راهنما و نمایش وضعیت
+  // استخراج file_id هر عکس با ارسال عکس به همراه کپشن /photoid
+  if (
+    Array.isArray(msg.photo) &&
+    msg.photo.length > 0 &&
+    msg.caption &&
+    /^\/(photoid|getphoto)\b/i.test(msg.caption.trim())
+  ) {
+    const fileId = msg.photo[msg.photo.length - 1].file_id;
+    await replySafe(
+      env.BOT_TOKEN,
+      chatId,
+      `🖼 <b>کد عکس (file_id):</b>\n<code>${escapeHtml(fileId)}</code>\n\nاین کد را داخل لیست <code>CUSTOM_PHOTOS</code> در فایل <code>worker.js</code> قرار دهید.`
+    );
+    return;
+  }
+
   if (msg.text && /^\/(start|help|id)\b/i.test(msg.text.trim())) {
     await replySafe(
       env.BOT_TOKEN,
       chatId,
-      `✅ ربات فعال و آماده است.\nآیدی شما: <code>${userId}</code>\nکانال مقصد: ${escapeHtml(CONFIG.TARGET_CHANNEL)}\n\nهر پستی از @xpressvpe یا هر جای دیگر برای من فوروارد کنید تا تگ‌های قبلی پاک شود و با بنر و آیدی کانال خودتان منتشر شود.`
+      `✅ ربات فعال و آماده است.\nآیدی شما: <code>${userId}</code>\nکانال مقصد: ${escapeHtml(CONFIG.TARGET_CHANNEL)}\n\n• برای انتشار پست، پیام را فوروارد کنید.\n• برای گرفتن کد عکس بنر، یک عکس با کپشن <code>/photoid</code> بفرستید.`
     );
     return;
   }
@@ -155,7 +171,6 @@ async function handleUpdate(update, env) {
   const rawText = msg.text ?? msg.caption ?? "";
   const entities = msg.entities ?? msg.caption_entities ?? [];
 
-  // جلوگیری از انتشار چندباره بنر خالی هنگام فوروارد کردن آلبوم چندعکسی
   if (msg.media_group_id && !rawText.trim() && CONFIG.PHOTO_MODE === "ALWAYS_CUSTOM") {
     return;
   }
@@ -182,7 +197,6 @@ async function handleUpdate(update, env) {
 }
 
 async function publishMessage(botToken, msg, rawText, entities) {
-  // اگر پست شامل فایل (مثلاً فایل کانفیگ یا اپلیکیشن) باشد، خود فایل با کپشن تمیزشده ارسال می‌شود
   if (msg.document?.file_id) {
     const caption = buildFinalMessage(rawText, entities, 1024);
     const data = await telegramApi(botToken, "sendDocument", {
@@ -194,7 +208,6 @@ async function publishMessage(botToken, msg, rawText, entities) {
     return { data, warning: null };
   }
 
-  // اگر پست ویدیو باشد، ویدیو با کپشن تمیزشده ارسال می‌شود
   if (msg.video?.file_id) {
     const caption = buildFinalMessage(rawText, entities, 1024);
     const data = await telegramApi(botToken, "sendVideo", {
@@ -206,7 +219,6 @@ async function publishMessage(botToken, msg, rawText, entities) {
     return { data, warning: null };
   }
 
-  // انتخاب عکس برای پست‌های متنی یا عکسی
   const photoToSend = resolvePhoto(msg);
   if (!rawText.trim() && !photoToSend) {
     throw new Error("این پیام متن یا رسانه قابل انتشاری ندارد.");
@@ -227,7 +239,6 @@ async function publishMessage(botToken, msg, rawText, entities) {
       if (/unauthorized|chat not found|not enough rights|kicked|forbidden/i.test(errMsg)) {
         throw err;
       }
-      // اگر لینک عکس بنر در دسترس نبود، پست به صورت متنی منتشر شود و به شما هشدار دهد
       if (!rawText.trim()) throw err;
       const text = buildFinalMessage(rawText, entities, 4096);
       const data = await telegramApi(botToken, "sendMessage", {
@@ -259,16 +270,20 @@ function resolvePhoto(msg) {
       ? msg.photo[msg.photo.length - 1].file_id
       : null;
 
-  const hasCustom =
-    CONFIG.CUSTOM_PHOTO_URL &&
-    CONFIG.CUSTOM_PHOTO_URL.startsWith("http") &&
-    !CONFIG.CUSTOM_PHOTO_URL.includes("USERNAME/REPO");
+  const validCustomPhotos = (CONFIG.CUSTOM_PHOTOS || [])
+    .map((p) => (typeof p === "string" ? p.trim() : ""))
+    .filter((p) => p && !p.includes("USERNAME/REPO"));
+
+  const customPhoto =
+    validCustomPhotos.length > 0
+      ? validCustomPhotos[Math.floor(Math.random() * validCustomPhotos.length)]
+      : null;
 
   if (CONFIG.PHOTO_MODE === "ALWAYS_CUSTOM") {
-    return hasCustom ? CONFIG.CUSTOM_PHOTO_URL : sourcePhotoId;
+    return customPhoto || sourcePhotoId;
   }
   if (CONFIG.PHOTO_MODE === "SOURCE_OR_CUSTOM") {
-    return sourcePhotoId || (hasCustom ? CONFIG.CUSTOM_PHOTO_URL : null);
+    return sourcePhotoId || customPhoto;
   }
   return sourcePhotoId;
 }
@@ -301,7 +316,6 @@ function formatBody(rawText, entities) {
   const codeBlocks = [];
   let textWithPlaceholders = rawText;
 
-  // محافظت از تگ‌های code و pre (برای کپی سریع اکانت‌ها و کدها بدون دستکاری)
   if (Array.isArray(entities) && entities.length > 0) {
     const codeEntities = entities
       .filter(
@@ -339,21 +353,39 @@ function formatBody(rawText, entities) {
     }
   }
 
-  let cleaned = textWithPlaceholders;
+  // محافظت از خطوط ایمیل و پسورد تا کاراکترهای @ و # داخل پسوردها پاک نشوند
+  const credLineRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\s*:/;
+  const cleanedLines = textWithPlaceholders.split("\n").map((line) => {
+    if (credLineRe.test(line)) {
+      return line;
+    }
 
-  // حذف لینک‌ها و آیدی‌های کانال‌های دیگر (بدون آسیب به ایمیل‌ها و پسوردها)
-  if (CONFIG.REMOVE_OLD_MENTIONS) {
-    cleaned = cleaned.replace(
-      /(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/[a-zA-Z0-9_/+?=-]+/gi,
-      ""
-    );
-    cleaned = cleaned.replace(
-      /(?<![a-zA-Z0-9._%+-:@])(?<!:\s)@[a-zA-Z][a-zA-Z0-9_]{3,31}(?!\.[a-zA-Z]{2,})/g,
-      ""
-    );
-  }
+    let out = line;
 
-  cleaned = cleaned
+    if (CONFIG.REMOVE_OLD_MENTIONS) {
+      out = out.replace(
+        /(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/[a-zA-Z0-9_/+?=-]+/gi,
+        ""
+      );
+      out = out.replace(
+        /(?<![a-zA-Z0-9._%+-:@])(?<!:[ \t]+)@[a-zA-Z][a-zA-Z0-9_]{3,31}(?!\.[a-zA-Z]{2,})/g,
+        ""
+      );
+    }
+
+    // حذف هشتگ‌های معمولی، فارسی و فونت‌های خاص یونیکد (مثل #𝗘𝗫𝗣𝗥𝗘𝗦𝗦𝗩𝗣𝗡)
+    if (CONFIG.REMOVE_HASHTAGS) {
+      out = out.replace(
+        /(?<![\p{L}\p{N}_:])(?<!:[ \t]+)#(?=[^\s]*\p{L})[\p{L}\p{N}_\u200c-]+/gu,
+        ""
+      );
+    }
+
+    return out;
+  });
+
+  const cleaned = cleanedLines
+    .join("\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
