@@ -10,7 +10,7 @@ const CONFIG = {
   // "SOURCE_ONLY"      => فقط اگر پست فورواردی عکس داشت می‌گذارد
   PHOTO_MODE: "ALWAYS_CUSTOM",
 
-  FOOTER_TEXT: "\n\n🆔 expressvpnlinks", // متن و آیدی پایین هر پست
+  FOOTER_TEXT: "\n\n🆔 @expressvpnlinks", // متن و آیدی پایین هر پست
   REMOVE_OLD_MENTIONS: true, // حذف آیدی و لینک کانال‌های دیگر
 };
 
